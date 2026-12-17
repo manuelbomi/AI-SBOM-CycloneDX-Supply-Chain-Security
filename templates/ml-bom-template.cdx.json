@@ -1,0 +1,148 @@
+{
+  "_comment": "CycloneDX 1.6 ML-BOM template. Replace all <PLACEHOLDER> values with your actual data.",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:<GENERATE-WITH-uuidgen>",
+  "version": 1,
+  "metadata": {
+    "timestamp": "<ISO-8601-UTC e.g. 2026-12-17T10:00:00Z>",
+    "tools": [
+      {
+        "vendor": "manuelbomi",
+        "name": "ml-bom-generator",
+        "version": "1.0.0"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "name": "<YOUR-SERVICE-NAME>",
+      "version": "<SERVICE-VERSION>"
+    }
+  },
+  "components": [
+    {
+      "_comment": "MODEL COMPONENT: One entry per trained model in this service.",
+      "type": "machine-learning-model",
+      "bom-ref": "model-<NAME>-<VERSION>",
+      "name": "<MODEL-NAME e.g. customer-intent-classifier>",
+      "version": "<MODEL-VERSION e.g. 2.3.0>",
+      "supplier": {
+        "name": "<TEAM-OR-VENDOR>"
+      },
+      "licenses": [
+        {
+          "license": {
+            "name": "<LICENSE e.g. proprietary | Apache-2.0 | MIT>"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "_comment": "SHA-256 of the model weights file. Run: sha256sum weights.bin",
+          "alg": "SHA-256",
+          "content": "<SHA256-OF-WEIGHTS-FILE>"
+        }
+      ],
+      "purl": "pkg:huggingface/<ORG>/<MODEL-NAME>@<COMMIT-HASH>",
+      "properties": [
+        {
+          "name": "base-model",
+          "value": "<BASE-MODEL e.g. bert-base-uncased>"
+        },
+        {
+          "name": "fine-tuned",
+          "value": "true"
+        }
+      ],
+      "modelCard": {
+        "modelParameters": {
+          "task": "<TASK e.g. classification | generation | summarization>",
+          "architectureFamily": "<ARCH e.g. transformer | cnn | mlp>",
+          "inputs": [
+            {
+              "format": "text"
+            }
+          ],
+          "outputs": [
+            {
+              "format": "text"
+            }
+          ],
+          "datasets": [
+            {
+              "_comment": "Reference the bom-ref of the dataset component below",
+              "ref": "dataset-<NAME>-<VERSION>"
+            }
+          ]
+        },
+        "quantitativeAnalysis": {
+          "performanceMetrics": [
+            {
+              "type": "accuracy",
+              "value": "<0.0-1.0>",
+              "slice": "test-set-holdout"
+            },
+            {
+              "type": "f1-score",
+              "value": "<0.0-1.0>"
+            }
+          ]
+        },
+        "considerations": {
+          "users": [
+            "<INTENDED USER GROUP 1>",
+            "<INTENDED USER GROUP 2>"
+          ],
+          "outOfScopeUses": [
+            "<PROHIBITED USE 1 e.g. autonomous financial decisions>",
+            "<PROHIBITED USE 2>"
+          ],
+          "technicalLimitations": [
+            "<KNOWN LIMITATION 1>",
+            "<KNOWN LIMITATION 2>"
+          ],
+          "ethicalConsiderations": [
+            "<ETHICAL NOTE 1 e.g. Reviewed for demographic bias annually>"
+          ]
+        }
+      }
+    },
+    {
+      "_comment": "DATASET COMPONENT: One entry per training or evaluation dataset.",
+      "type": "data",
+      "bom-ref": "dataset-<NAME>-<VERSION>",
+      "name": "<DATASET-NAME>",
+      "version": "<DATASET-VERSION e.g. 2026.09>",
+      "licenses": [
+        {
+          "license": {
+            "name": "<LICENSE e.g. CC-BY-4.0 | proprietary>"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "source",
+          "url": "<URL-OR-INTERNAL-PATH>"
+        }
+      ],
+      "data": [
+        {
+          "type": "dataset",
+          "classification": "<PUBLIC | INTERNAL | CONFIDENTIAL | RESTRICTED>",
+          "recordCount": 0,
+          "description": "<Short description of what this dataset contains>",
+          "governance": {
+            "custodians": [
+              {
+                "organization": {
+                  "name": "<DATA-OWNER-TEAM>"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

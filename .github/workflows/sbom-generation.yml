@@ -1,0 +1,226 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# GitHub Actions CI/CD — AI SBOM Generation & Supply Chain Security
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHAT THIS DOES (in order):
+#   1. Builds the Docker container image using BuildKit
+#   2. Extracts a CycloneDX software SBOM using Syft
+#   3. Generates an AI-specific ML-BOM using our Python generator
+#   4. Merges the two BOMs into one combined AI-BOM
+#   5. Validates the combined BOM against the CycloneDX schema
+#   6. Signs the container image using Cosign (keyless, via GitHub OIDC)
+#   7. Attaches the signed BOM as an OCI attestation to the image
+#   8. Runs Grype vulnerability scan on the BOM (fails on HIGH/CRITICAL)
+#   9. Archives the BOM as a build artifact for compliance records
+#
+# HOW TO READ THIS FILE:
+#   Each step has a "name:" that explains what it does in plain English.
+#   The "run:" sections contain the actual shell commands.
+#
+# STANDARDS COVERED:
+#   - ISO/IEC 42001 Annex A.4.2  — Software resources for AI systems
+#   - ISO/IEC 42001 Annex A.6.2.7 — Immutable technical documentation
+#   - ISO/IEC 42001 Annex A.10   — Third-party supplier governance
+#   - SLSA Level 2               — Build provenance and integrity
+
+name: AI SBOM Generation & Supply Chain Security
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+# These permissions are required for Cosign keyless signing.
+# "id-token: write" lets GitHub Actions create an OIDC token that Cosign
+# uses to sign the image without needing a stored private key.
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-attest:
+    name: Build, Generate SBOM, Sign
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── Step 1: Check out the source code ─────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── Step 2: Log in to the container registry ───────────────────────────
+      # We use GitHub Container Registry (ghcr.io) here.
+      # Swap for ECR, ACR, or Docker Hub by changing the registry/credentials.
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # ── Step 3: Set up Docker BuildKit ────────────────────────────────────
+      # BuildKit is the modern Docker build engine. It supports:
+      #   --sbom=true        → generates an SPDX SBOM natively
+      #   --provenance=max   → generates SLSA provenance attestation
+      - name: Set up Docker Buildx (BuildKit)
+        uses: docker/setup-buildx-action@v3
+
+      # ── Step 4: Build and push with SBOM + provenance ─────────────────────
+      # This is the key step. BuildKit attaches the SBOM and provenance to the
+      # image index in the registry — alongside the image layers, not inside them.
+      - name: Build and push container image with attestations
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          # sbom=true: generate SPDX SBOM from the build context
+          sbom: true
+          # provenance=mode=max: full SLSA provenance including git info
+          provenance: mode=max
+
+      # ── Step 5: Install security tools ────────────────────────────────────
+      # Syft:    generates CycloneDX SBOM from container images
+      # Cosign:  signs images and attaches attestations
+      # Grype:   vulnerability scanner that accepts SBOM as input
+      - name: Install Syft, Cosign, and Grype
+        run: |
+          # Syft: SBOM generator from Anchore
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+            | sh -s -- -b /usr/local/bin
+
+          # Cosign: signing tool from the Sigstore project
+          COSIGN_VERSION=$(curl -s https://api.github.com/repos/sigstore/cosign/releases/latest \
+            | grep '"tag_name"' | cut -d'"' -f4)
+          curl -sLO "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          chmod +x cosign-linux-amd64
+          mv cosign-linux-amd64 /usr/local/bin/cosign
+
+          # Grype: vulnerability scanner from Anchore
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh \
+            | sh -s -- -b /usr/local/bin
+
+      # ── Step 6: Generate CycloneDX software SBOM with Syft ─────────────────
+      # Syft inspects the container image layers and lists every:
+      #   - Python package (from site-packages)
+      #   - OS package (from dpkg/rpm)
+      #   - Binary (from go binaries)
+      - name: Generate CycloneDX SBOM with Syft
+        run: |
+          IMAGE_REF="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          syft "${IMAGE_REF}" -o cyclonedx-json=code-sbom.cdx.json
+          echo "Generated code-sbom.cdx.json ($(wc -c < code-sbom.cdx.json) bytes)"
+
+      # ── Step 7: Generate AI/ML-BOM with our Python script ─────────────────
+      # This covers what Syft CANNOT see: model weights, datasets, model cards.
+      - name: Set up Python for ML-BOM generation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate ML-BOM (model + dataset components)
+        run: |
+          # This creates the AI-specific BOM that Syft cannot generate.
+          # In production, pass the actual model weights path here.
+          python -c "
+          from src.sbom.ml_bom_generator import MLBomGenerator
+
+          gen = MLBomGenerator(
+              model_name='ai-inference-service',
+              model_version='${{ github.sha }}'[:8],
+              model_type='classification',
+              service_name='ai-inference-service',
+              service_version='1.0.0',
+          )
+          # In production: gen.add_model_weights('/models/weights.bin')
+          gen.add_dataset(
+              name='training-corpus-v3',
+              version='2026.09',
+              classification='INTERNAL',
+              record_count=500000,
+          )
+          gen.set_model_card(
+              intended_use_cases=['Internal knowledge retrieval'],
+              out_of_scope_uses=['Autonomous decisions', 'Medical advice'],
+              evaluation_metrics={'accuracy': 0.94, 'f1': 0.92},
+              bias_evaluation_performed=True,
+          )
+          bom = gen.build()
+          bom.save('ml-bom.cdx.json')
+          print('ML-BOM generated.')
+          "
+
+      # ── Step 8: Install CycloneDX CLI and merge + validate ─────────────────
+      # cyclonedx merge combines code-sbom.cdx.json + ml-bom.cdx.json
+      # cyclonedx validate checks the combined file against the schema
+      - name: Install CycloneDX CLI
+        run: |
+          curl -sLO https://github.com/CycloneDX/cyclonedx-cli/releases/latest/download/cyclonedx-linux-x64
+          chmod +x cyclonedx-linux-x64
+          mv cyclonedx-linux-x64 /usr/local/bin/cyclonedx
+
+      - name: Merge code SBOM and ML-BOM into combined AI-BOM
+        run: |
+          cyclonedx merge \
+            --input-files code-sbom.cdx.json ml-bom.cdx.json \
+            --output-file combined-aibom.cdx.json
+          echo "Combined AI-BOM created ($(wc -c < combined-aibom.cdx.json) bytes)"
+
+      - name: Validate combined BOM against CycloneDX schema
+        # If the BOM is invalid (e.g. a required field is missing), this FAILS the build.
+        # This prevents malformed BOMs from reaching the registry.
+        run: cyclonedx validate --input-file combined-aibom.cdx.json
+
+      # ── Step 9: Sign the image with Cosign (keyless) ──────────────────────
+      # Keyless signing uses GitHub's OIDC token — no private key to manage.
+      # The signature is stored in the Sigstore transparency log (Rekor).
+      - name: Sign container image with Cosign
+        run: |
+          IMAGE_REF="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          cosign sign --yes "${IMAGE_REF}"
+
+      # ── Step 10: Attach combined BOM as a signed attestation ──────────────
+      # This binds the BOM to the specific image digest.
+      # Anyone who pulls the image can also pull and verify the BOM.
+      - name: Attach combined AI-BOM as signed Cosign attestation
+        run: |
+          IMAGE_REF="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          cosign attest --yes --type cyclonedx --predicate combined-aibom.cdx.json "${IMAGE_REF}"
+
+      # ── Step 11: Vulnerability scan on the BOM ────────────────────────────
+      # Grype checks every package in the BOM against NVD, GitHub Advisories,
+      # and other vulnerability databases. Fails the pipeline on HIGH/CRITICAL CVEs.
+      - name: Run Grype vulnerability scan on AI-BOM
+        run: |
+          grype sbom:combined-aibom.cdx.json \
+            --fail-on high \
+            --output json \
+            > grype-report.json || {
+              echo "Grype found HIGH or CRITICAL CVEs — check grype-report.json"
+              exit 1
+            }
+
+      # ── Step 12: Archive all artifacts for compliance records ──────────────
+      # Store the BOM and reports as build artifacts.
+      # These are your audit evidence for ISO/IEC 42001 Annex A.6.2.7.
+      - name: Archive compliance artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compliance-artifacts-${{ github.sha }}
+          path: |
+            combined-aibom.cdx.json
+            code-sbom.cdx.json
+            ml-bom.cdx.json
+            grype-report.json
+          retention-days: 365   # Keep for 1 year for audit purposes
